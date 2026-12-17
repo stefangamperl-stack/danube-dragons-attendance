@@ -121,6 +121,13 @@ function getCoachDisplayName(coach) {
   return coach.name || "";
 }
 
+// Keep the persisted role values stable for existing profiles and permissions.
+function getRoleLabel(role) {
+  if (role === "adminCoach") return "Coach";
+  if (role === "headAdmin") return "Admin";
+  return role === "player" ? "Spieler" : "Unbekannt";
+}
+
 function renderNav() {
   const nav = document.getElementById("nav");
   const role = state.currentUser.role;
@@ -179,7 +186,7 @@ function renderApp() {
   players.forEach(refreshPlayerHealthStatus);
 
   renderNav();
-  document.getElementById("roleBadge").textContent = state.currentUser.role;
+  document.getElementById("roleBadge").textContent = getRoleLabel(state.currentUser.role);
   if (state.currentUser.role === "player") {
     renderPlayerView();
   } else {
@@ -255,7 +262,7 @@ function renderOwnProfileView() {
           <h2>${getCoachDisplayName(coach)}</h2>
           <p><strong>Loginname:</strong> ${coach?.username || "-"}</p>
           <p><strong>E-Mail:</strong> ${coach?.email || "-"}</p>
-          <p><strong>Rolle:</strong> ${coach?.role || "-"}</p>
+          <p><strong>Rolle:</strong> ${getRoleLabel(state.currentUser.role)}</p>
         </div>
 
         <div class="card">
@@ -654,8 +661,9 @@ function renderPlayersView() {
             </select>
           </div>
           <div class="field">
-            <label>2. Unit nur für Dokumente</label>
-            <select id="playerSecondaryUnit" class="select">
+            <label for="playerSecondaryUnit">2. Unit nur für Dokumente</label>
+            ${editPlayer && !documentLibrary.playerUnitsLoaded ? '<p role="alert">Freigabe konnte nicht geladen werden. Öffne das Spielermanagement erneut, um die zweite Unit zu ändern.</p>' : ""}
+            <select id="playerSecondaryUnit" class="select" ${editPlayer && !documentLibrary.playerUnitsLoaded ? "disabled" : ""}>
               <option value="">Keine zweite Unit</option>
               ${unitOrder.map(u => `<option value="${u}" ${editPlayer && editPlayer.secondaryUnit === u ? "selected" : ""}>${u}</option>`).join("")}
             </select>
@@ -1439,7 +1447,7 @@ function buildStatisticsChart(rows) {
 function renderCoachesView() {
   const content = document.getElementById("content");
   document.getElementById("screenTitle").textContent = "Coaches";
-  document.getElementById("screenSubtitle").textContent = "Nur Hauptadmin darf Coaches und ihre Logins verwalten";
+  document.getElementById("screenSubtitle").textContent = "Nur Admins dürfen Coaches und ihre Logins verwalten";
 
   const editCoach = state.editCoachId ? coaches.find(c => c.id === state.editCoachId) : null;
 
@@ -1454,10 +1462,10 @@ function renderCoachesView() {
         <p class="smallMuted">Umlaute sind erlaubt. Groß- und Kleinschreibung werden bei der Anmeldung gleich behandelt.</p>
         <div class="field"><label>E-Mail</label><input id="coachEmail" class="input" type="email" value="${editCoach ? escapeHtml(editCoach.email || "") : ""}" placeholder="coach@example.com" /></div>
         <div class="field">
-          <label>Rolle</label>
+          <label for="coachRole">Rolle</label>
           <select id="coachRole" class="select">
-            <option value="adminCoach" ${editCoach && editCoach.role === "adminCoach" ? "selected" : ""}>adminCoach</option>
-            <option value="headAdmin" ${editCoach && editCoach.role === "headAdmin" ? "selected" : ""}>headAdmin</option>
+            <option value="adminCoach" ${editCoach && editCoach.role === "adminCoach" ? "selected" : ""}>${getRoleLabel("adminCoach")}</option>
+            <option value="headAdmin" ${editCoach && editCoach.role === "headAdmin" ? "selected" : ""}>${getRoleLabel("headAdmin")}</option>
           </select>
         </div>
         <div class="rowActions">
@@ -1489,7 +1497,7 @@ function renderCoachesView() {
                   <td data-label="Name">${getCoachDisplayName(c)}</td>
                   <td data-label="Loginname">${c.username || "-"}</td>
                   <td data-label="E-Mail">${c.email || "-"}</td>
-                  <td data-label="Rolle">${c.role}</td>
+                  <td data-label="Rolle">${getRoleLabel(c.role)}</td>
                   <td data-label="Loginstatus">${c.profile_id ? "Aktiv" : "Nicht verknüpft"}</td>
                   <td data-label="Aktionen">
                     <div class="rowActions">

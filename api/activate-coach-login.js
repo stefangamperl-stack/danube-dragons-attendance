@@ -73,7 +73,7 @@ export default async function handler(req, res) {
 
     if (coach.role === "headAdmin") {
       return res.status(403).json({
-        error: "Logins für Hauptadmins werden nicht über diese Funktion aktiviert."
+        error: "Logins für Admins werden nicht über diese Funktion aktiviert."
       });
     }
 

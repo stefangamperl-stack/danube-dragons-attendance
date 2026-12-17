@@ -1,22 +1,34 @@
 const documentLibrary = {
-  folders: [],
-  files: [],
-  storage: null,
-  units: [...unitOrder],
-  error: ""
+  folders: [], files: [], storage: null, revision: undefined, error: "",
+  expanded: new Set(), busy: false, requestId: 0, owner: null, playerUnitsLoaded: false
 };
+
+function resetDocumentLibrary() {
+  documentLibrary.requestId++;
+  documentLibrary.expanded.clear();
+  Object.assign(documentLibrary, {
+    folders: [], files: [], storage: null, revision: undefined, error: "", owner: null
+  });
+  state.editingDocumentFolderId = state.editingDocumentFileId = null;
+}
 
 function isDocumentCoach() {
   return state.currentUser?.role === "adminCoach" || state.currentUser?.role === "headAdmin";
 }
 
 async function requestDocuments(query = "", options = {}) {
-  const response = await fetch(`/api/documents${query}`, {
-    method: options.method || "GET",
-    headers: await buildApiAuthHeaders(),
-    cache: "no-store",
-    body: options.body ? JSON.stringify(options.body) : undefined
-  });
+  const headers = await buildApiAuthHeaders();
+  let response;
+  try {
+    response = await fetch(`/api/documents${query}`, {
+      method: options.method || "GET",
+      headers,
+      cache: "no-store",
+      body: options.body ? JSON.stringify(options.body) : undefined
+    });
+  } catch {
+    throw new Error("Die Verbindung wurde unterbrochen. Bitte aktualisiere die Ablage und prüfe den letzten Stand.");
+  }
 
   let result = null;
   try {
@@ -25,26 +37,40 @@ async function requestDocuments(query = "", options = {}) {
     result = null;
   }
 
-  if (!response.ok) {
-    throw new Error(result?.error || "Der Dokumentenbereich konnte nicht geladen werden.");
+  if (!response.ok || !result) {
+    const error = new Error(result?.error || "Keine gültige Antwort von der Ablage. Bitte versuche es erneut.");
+    error.status = response.status;
+    error.library = result?.library;
+    error.conflict = result?.conflict;
+    throw error;
   }
-  return result || {};
+  return result;
+}
+
+function applyDocumentLibrary(result) {
+  if (!Array.isArray(result?.folders) || !Array.isArray(result?.files)) {
+    throw new Error("Die Ablage ist unvollständig. Bitte lade sie erneut.");
+  }
+  documentLibrary.folders = result.folders;
+  documentLibrary.files = result.files;
+  documentLibrary.storage = result.storage || null;
+  documentLibrary.revision = result.revision;
+  documentLibrary.error = "";
+  documentLibrary.owner = state.currentUser;
 }
 
 async function loadDocuments({ silent = false } = {}) {
+  const owner = state.currentUser;
+  if (owner !== documentLibrary.owner) resetDocumentLibrary();
+  const id = ++documentLibrary.requestId;
   try {
     const result = await requestDocuments();
-    documentLibrary.folders = Array.isArray(result.folders) ? result.folders : [];
-    documentLibrary.files = Array.isArray(result.files) ? result.files : [];
-    documentLibrary.storage = result.storage || null;
-    documentLibrary.units = Array.isArray(result.units) && result.units.length
-      ? result.units
-      : [...unitOrder];
-    documentLibrary.error = "";
+    if (owner !== state.currentUser || id !== documentLibrary.requestId) return false;
+    applyDocumentLibrary(result);
     return true;
   } catch (error) {
-    console.error("Fehler beim Laden der Dokumente:", error);
-    documentLibrary.error = error.message || "Der Dokumentenbereich konnte nicht geladen werden.";
+    if (owner !== state.currentUser || id !== documentLibrary.requestId) return false;
+    documentLibrary.error = error.message || "Die Ablage konnte nicht geladen werden.";
     if (!silent) alert(documentLibrary.error);
     return false;
   }
@@ -52,10 +78,14 @@ async function loadDocuments({ silent = false } = {}) {
 
 async function loadDocumentPlayerUnits({ silent = true } = {}) {
   if (!isDocumentCoach()) return;
-
+  documentLibrary.playerUnitsLoaded = false;
   try {
+    const owner = state.currentUser;
     const result = await requestDocuments("?action=player-units");
-    const mappings = result.playerUnits || {};
+    if (owner !== state.currentUser) return;
+    if (!result.playerUnits) throw new Error("Freigaben konnten nicht geladen werden.");
+    documentLibrary.playerUnitsLoaded = true;
+    const mappings = result.playerUnits;
     players.forEach(player => {
       player.secondaryUnit = mappings[player.id] || "";
     });
@@ -66,12 +96,15 @@ async function loadDocumentPlayerUnits({ silent = true } = {}) {
 }
 
 async function savePlayerDocumentUnit(playerId, unit, { silent = false } = {}) {
+  const player = players.find(item => item.id === playerId);
+  if (player && !documentLibrary.playerUnitsLoaded) return false;
+  const previousUnit = player?.secondaryUnit || "";
+  if (previousUnit === unit) return true;
   try {
     const result = await requestDocuments("", {
       method: "POST",
-      body: { action: "set-secondary-unit", playerId, unit }
+      body: { action: "set-secondary-unit", playerId, unit, previousUnit }
     });
-    const player = players.find(item => item.id === playerId);
     if (player) player.secondaryUnit = result.unit || "";
     return true;
   } catch (error) {
@@ -83,10 +116,9 @@ async function savePlayerDocumentUnit(playerId, unit, { silent = false } = {}) {
 
 function formatDocumentBytes(value) {
   const bytes = Math.max(0, Number(value || 0));
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  const unit = bytes < 1024 ? 0 : bytes < 1024 ** 2 ? 1 : bytes < 1024 ** 3 * 0.99 ? 2 : 3;
+  const amount = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 2 }).format(bytes / 1024 ** unit);
+  return amount + " " + ["B", "KB", "MB", "GB"][unit];
 }
 
 function formatDocumentDate(value) {
@@ -100,31 +132,58 @@ function formatDocumentDate(value) {
   }).format(date);
 }
 
+function documentSharingLabel(units) {
+  if (!units?.length) return "Nur Coaches und Admins";
+  return units.length === unitOrder.length ? "Alle Units" : units.join(", ");
+}
+
 function renderDocumentUnitSelector(name, selectedUnits = [], allowedUnits = unitOrder) {
-  const selected = new Set(selectedUnits || []);
+  const selected = new Set(selectedUnits.filter(unit => allowedUnits.includes(unit)));
   return `
-    <div class="documentUnitGrid" role="group" aria-label="Freigegebene Positionen">
-      ${allowedUnits.map(unit => `
-        <label class="documentUnitOption ${selected.has(unit) ? "isSelected" : ""}">
-          <input type="checkbox" name="${escapeHtml(name)}" value="${unit}" ${selected.has(unit) ? "checked" : ""} />
-          <span>${unit}</span>
-        </label>
-      `).join("")}
+    <div class="documentSharing" data-selector="${name}">
+      <div class="documentUnitGrid" role="group" aria-label="Freigegebene Positionen">
+        ${unitOrder.map(unit => `
+          <label class="documentUnitOption">
+            <input type="checkbox" name="${name}" value="${unit}" onchange="syncSharingLabel('${name}')"
+              ${selected.has(unit) && allowedUnits.includes(unit) ? "checked" : ""}
+              ${allowedUnits.includes(unit) ? "" : "disabled"} />
+            <span>${unit}</span>
+          </label>
+        `).join("")}
+      </div>
+      <div class="documentSharingActions">
+        <button type="button" ${allowedUnits.length ? "" : "disabled"} onclick="selectDocumentUnits('${name}',true)">Alle erlaubten</button>
+        <button type="button" ${allowedUnits.length ? "" : "disabled"} onclick="selectDocumentUnits('${name}',false)">Keine</button>
+      </div>
+      <span class="documentSharingLabel" aria-live="polite">${escapeHtml(documentSharingLabel([...selected]))}</span>
     </div>
   `;
 }
 
 function getDocumentUnitSelection(name) {
-  return [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(input => input.value);
+  return [...document.querySelectorAll(`input[name="${name}"]:checked:not(:disabled)`)].map(input => input.value);
+}
+
+function syncSharingLabel(name) {
+  const container = document.querySelector(`[data-selector="${name}"]`);
+  container.querySelector(".documentSharingLabel").textContent = documentSharingLabel(getDocumentUnitSelection(name));
+  container.querySelectorAll("button").forEach(button => {
+    button.disabled = !container.querySelector("input:enabled");
+  });
+}
+
+function selectDocumentUnits(name, checked) {
+  document.querySelectorAll(`input[name="${name}"]:enabled`).forEach(input => { input.checked = checked; });
+  syncSharingLabel(name);
 }
 
 function syncDocumentFolderUnitOptions(parentId, selectorName) {
-  const parent = getDocumentFolder(parentId);
-  const allowed = new Set(parent?.units || unitOrder);
+  const allowed = getDocumentFolder(parentId)?.units || unitOrder;
   document.querySelectorAll(`input[name="${selectorName}"]`).forEach(input => {
-    input.disabled = !allowed.has(input.value);
+    input.disabled = !allowed.includes(input.value);
     if (input.disabled) input.checked = false;
   });
+  syncSharingLabel(selectorName);
 }
 
 function getDocumentFolder(folderId) {
@@ -146,17 +205,26 @@ function getDocumentFolderDescendants(folderId) {
   return result;
 }
 
-function renderDocumentParentOptions(selectedParentId = "", editingFolderId = "") {
+function documentFolderPath(folder) {
+  const names = [];
+  const seen = new Set();
+  while (folder && !seen.has(folder.id)) {
+    seen.add(folder.id);
+    names.unshift(folder.name);
+    folder = getDocumentFolder(folder.parentId);
+  }
+  return names.join(" / ");
+}
+
+function renderDocumentParentOptions(selectedParentId = "", editingFolderId = "", forFile = false) {
   const blocked = editingFolderId ? getDocumentFolderDescendants(editingFolderId) : new Set();
+  const options = documentLibrary.folders
+    .filter(folder => folder.id !== editingFolderId && !blocked.has(folder.id))
+    .map(folder => ({ id: folder.id, path: documentFolderPath(folder) }))
+    .sort((a, b) => a.path.localeCompare(b.path, "de"));
   return `
-    <option value="">Oberste Ebene</option>
-    ${documentLibrary.folders
-      .filter(folder => folder.id !== editingFolderId && !blocked.has(folder.id))
-      .map(folder => `
-        <option value="${escapeHtml(folder.id)}" ${folder.id === selectedParentId ? "selected" : ""}>
-          ${escapeHtml(folder.name)}
-        </option>
-      `).join("")}
+    ${forFile ? "" : '<option value="">Oberste Ebene</option>'}
+    ${options.map(folder => `<option value="${folder.id}" ${folder.id === selectedParentId ? "selected" : ""}>${escapeHtml(folder.path)}</option>`).join("")}
   `;
 }
 
@@ -165,12 +233,26 @@ function renderDocumentFile(file, coachMode) {
   const folder = getDocumentFolder(file.folderId);
   const allowedUnits = folder?.units || unitOrder;
 
+  if (coachMode && file.pendingDelete) {
+    return `<div class="documentFile documentPending">
+      <strong>${escapeHtml(file.name)}</strong>
+      <span>Löschen ausständig. Für Spieler gesperrt.</span>
+      <button class="dangerButton" type="button" onclick="deleteDocumentFile('${file.id}')">Löschen abschließen</button>
+    </div>`;
+  }
+
   if (coachMode && isEditing) {
     return `
       <div class="documentFile documentFileEditing">
         <div class="field">
           <label for="documentFileName-${file.id}">Dateiname</label>
-          <input id="documentFileName-${file.id}" class="input" value="${escapeHtml(file.name)}" />
+          <input id="documentFileName-${file.id}" class="input" maxlength="120" value="${escapeHtml(file.name)}" />
+        </div>
+        <div class="field">
+          <label for="documentFileFolder-${file.id}">Zielordner</label>
+          <select id="documentFileFolder-${file.id}" class="select" onchange="syncDocumentFolderUnitOptions(this.value,'documentFileUnits-${file.id}')">
+            ${renderDocumentParentOptions(file.folderId, "", true)}
+          </select>
         </div>
         <div class="field">
           <label>Sichtbar für Positionen</label>
@@ -190,7 +272,7 @@ function renderDocumentFile(file, coachMode) {
       <div class="documentFileInfo">
         <strong>${escapeHtml(file.name)}</strong>
         <span>${formatDocumentBytes(file.size)}${file.createdAt ? ` · ${formatDocumentDate(file.createdAt)}` : ""}</span>
-        ${coachMode ? `<span>Freigabe: ${escapeHtml((file.units || []).join(", "))}</span>` : ""}
+        ${coachMode ? `<span>${escapeHtml(documentSharingLabel(file.units))}</span>` : ""}
       </div>
       <div class="documentFileActions">
         <button class="secondaryButton" type="button" onclick="openDocument('${file.id}')">Öffnen</button>
@@ -203,93 +285,91 @@ function renderDocumentFile(file, coachMode) {
   `;
 }
 
-function renderCoachDocumentFolder(folder, depth = 0) {
-  const isEditing = state.editingDocumentFolderId === folder.id;
-  const files = documentLibrary.files.filter(file => file.folderId === folder.id);
-  const children = documentLibrary.folders.filter(item => item.parentId === folder.id);
-  const parent = folder.parentId ? getDocumentFolder(folder.parentId) : null;
-  const allowedUnits = parent?.units || unitOrder;
-
-  return `
-    <div class="documentTreeBranch" style="--document-depth:${Math.min(depth, 8)}">
-      <section class="documentFolderCard">
-        ${isEditing ? `
-          <div class="documentFolderEditGrid">
-            <div class="field">
-              <label for="documentFolderName-${folder.id}">Ordnername</label>
-              <input id="documentFolderName-${folder.id}" class="input" value="${escapeHtml(folder.name)}" />
-            </div>
-            <div class="field">
-              <label for="documentFolderParent-${folder.id}">Übergeordneter Ordner</label>
-              <select id="documentFolderParent-${folder.id}" class="select" onchange="syncDocumentFolderUnitOptions(this.value,'documentFolderUnits-${folder.id}')">
-                ${renderDocumentParentOptions(folder.parentId || "", folder.id)}
-              </select>
-            </div>
-          </div>
-          <div class="field">
-            <label>Sichtbar für Positionen</label>
-            ${renderDocumentUnitSelector(`documentFolderUnits-${folder.id}`, folder.units, allowedUnits)}
-          </div>
-          <div class="rowActions">
-            <button class="button" type="button" onclick="updateDocumentFolder('${folder.id}')">Speichern</button>
-            <button class="secondaryButton" type="button" onclick="cancelDocumentFolderEdit()">Abbrechen</button>
-          </div>
-        ` : `
-          <div class="documentFolderHeader">
-            <div>
-              <div class="documentFolderTitle"><span aria-hidden="true">▾</span> ${escapeHtml(folder.name)}</div>
-              <div class="smallMuted">${files.length} ${files.length === 1 ? "Datei" : "Dateien"} · ${escapeHtml((folder.units || []).join(", "))}</div>
-            </div>
-            <div class="documentFolderActions">
-              <button class="iconButton" type="button" title="Nach oben" aria-label="Ordner nach oben" onclick="moveDocumentFolder('${folder.id}','up')">↑</button>
-              <button class="iconButton" type="button" title="Nach unten" aria-label="Ordner nach unten" onclick="moveDocumentFolder('${folder.id}','down')">↓</button>
-              <button class="secondaryButton" type="button" onclick="startDocumentFolderEdit('${folder.id}')">Bearbeiten</button>
-              <button class="dangerButton" type="button" onclick="deleteDocumentFolder('${folder.id}')">Löschen</button>
-            </div>
-          </div>
-        `}
-
-        <div class="documentFiles">
-          ${files.map(file => renderDocumentFile(file, true)).join("")}
-          ${files.length === 0 ? `<p class="smallMuted documentEmptyHint">Noch keine PDF in diesem Ordner.</p>` : ""}
-        </div>
-
-        <div class="documentUploadBox">
-          <div class="field">
-            <label for="documentUpload-${folder.id}">PDF hinzufügen</label>
-            <input id="documentUpload-${folder.id}" class="input" type="file" accept="application/pdf,.pdf" />
-          </div>
-          <div class="field">
-            <label>Sichtbar für Positionen</label>
-            ${renderDocumentUnitSelector(`documentUploadUnits-${folder.id}`, folder.units, folder.units)}
-          </div>
-          <button class="button" type="button" onclick="uploadDocument('${folder.id}')">PDF hochladen</button>
-        </div>
-      </section>
-      ${children.map(child => renderCoachDocumentFolder(child, depth + 1)).join("")}
-    </div>
-  `;
+function toggleDocumentFolder(folderId, button) {
+  const opening = !documentLibrary.expanded.has(folderId);
+  if (opening) documentLibrary.expanded.add(folderId);
+  else documentLibrary.expanded.delete(folderId);
+  document.getElementById("folderContent-" + folderId).hidden = !opening;
+  button.setAttribute("aria-expanded", String(opening));
 }
 
-function renderPlayerDocumentFolder(folder, depth = 0) {
+function renderDocumentFolder(folder, staff, siblings, index, depth = 0) {
+  const editing = staff && state.editingDocumentFolderId === folder.id;
   const files = documentLibrary.files.filter(file => file.folderId === folder.id);
   const children = documentLibrary.folders.filter(item => item.parentId === folder.id);
+  const parent = getDocumentFolder(folder.parentId);
+  const expanded = documentLibrary.expanded.has(folder.id);
+  const count = `${files.length} ${files.length === 1 ? "PDF" : "PDFs"}` +
+    (children.length ? ` · ${children.length} Unterordner` : "");
+  const empty = !children.length && !files.length;
+  const showUpload = staff && !editing;
   return `
-    <div class="documentTreeBranch playerDocumentBranch" style="--document-depth:${Math.min(depth, 8)}">
-      <section class="documentFolderCard playerDocumentFolder">
-        <div class="documentFolderHeader">
-          <div>
-            <div class="documentFolderTitle"><span aria-hidden="true">▾</span> ${escapeHtml(folder.name)}</div>
-            <div class="smallMuted">${files.length} ${files.length === 1 ? "Dokument" : "Dokumente"}</div>
-          </div>
+    <section class="documentTreeBranch" id="folder-${folder.id}" style="--document-depth:${depth > 0 && depth < 5 ? 1 : 0}">
+      <div class="documentFolderCard">
+        <button type="button" class="documentFolderToggle" aria-expanded="${expanded}" aria-controls="folderContent-${folder.id}" onclick="toggleDocumentFolder('${folder.id}',this)">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" stroke-linejoin="round"/>
+          </svg>
+          <span>
+            <strong class="documentFolderTitle">${escapeHtml(folder.name)}</strong>
+            <span class="documentFolderCount">${count}</span>
+            ${staff ? `<span class="documentSharingLabel">${escapeHtml(documentSharingLabel(folder.units))}</span>` : ""}
+          </span>
+          <span class="documentChevron" aria-hidden="true">⌄</span>
+        </button>
+        <div id="folderContent-${folder.id}" ${expanded ? "" : "hidden"}>
+          ${staff ? (editing ? `
+            <div class="documentFolderEditGrid">
+              <div class="field">
+                <label for="documentFolderName-${folder.id}">Ordnername</label>
+                <input id="documentFolderName-${folder.id}" class="input" maxlength="120" value="${escapeHtml(folder.name)}" />
+              </div>
+              <div class="field">
+                <label for="documentFolderParent-${folder.id}">Übergeordneter Ordner</label>
+                <select id="documentFolderParent-${folder.id}" class="select" onchange="syncDocumentFolderUnitOptions(this.value,'documentFolderUnits-${folder.id}')">
+                  ${renderDocumentParentOptions(folder.parentId || "", folder.id)}
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Freigabe für Spieler</label>
+              ${renderDocumentUnitSelector(`documentFolderUnits-${folder.id}`, folder.units, parent?.units || unitOrder)}
+            </div>
+            <div class="rowActions">
+              <button class="button" type="button" onclick="updateDocumentFolder('${folder.id}')">Speichern</button>
+              <button class="secondaryButton" type="button" onclick="cancelDocumentFolderEdit()">Abbrechen</button>
+            </div>
+          ` : `
+            <div class="documentFolderActions">
+              <button class="iconButton" type="button" title="Nach oben" aria-label="Ordner nach oben" ${index === 0 ? "disabled" : ""} onclick="moveDocumentFolder('${folder.id}','up')">↑</button>
+              <button class="iconButton" type="button" title="Nach unten" aria-label="Ordner nach unten" ${index === siblings.length - 1 ? "disabled" : ""} onclick="moveDocumentFolder('${folder.id}','down')">↓</button>
+              <button class="secondaryButton" type="button" onclick="startDocumentFolderEdit('${folder.id}')">Bearbeiten</button>
+              <button class="dangerButton" type="button" ${empty ? "" : "disabled"} onclick="deleteDocumentFolder('${folder.id}')">Löschen</button>
+            </div>
+            ${empty ? "" : '<p class="documentHint">Zum Löschen zuerst alle PDFs und Unterordner verschieben oder entfernen.</p>'}
+          `) : ""}
+          ${files.length || empty ? `<div class="documentFiles">
+            ${files.map(file => renderDocumentFile(file, staff)).join("")}
+            ${empty ? '<p class="smallMuted documentEmptyHint">Dieser Ordner ist leer.</p>' : ""}
+          </div>` : ""}
+          ${showUpload ? `
+            <details class="documentUploadBox">
+              <summary>PDF hinzufügen</summary>
+              <div class="field">
+                <label for="documentUpload-${folder.id}">PDF auswählen</label>
+                <input id="documentUpload-${folder.id}" class="input" type="file" accept="application/pdf,.pdf" />
+              </div>
+              <div class="field">
+                <label>Freigabe für Spieler</label>
+                ${renderDocumentUnitSelector(`documentUploadUnits-${folder.id}`, folder.units, folder.units)}
+              </div>
+              <button class="button" type="button" onclick="uploadDocument('${folder.id}')">PDF hochladen</button>
+            </details>
+          ` : ""}
+          ${children.map((child, i) => renderDocumentFolder(child, staff, children, i, depth + 1)).join("")}
         </div>
-        <div class="documentFiles">
-          ${files.map(file => renderDocumentFile(file, false)).join("")}
-          ${files.length === 0 ? `<p class="smallMuted documentEmptyHint">Dieser Ordner ist noch leer.</p>` : ""}
-        </div>
-      </section>
-      ${children.map(child => renderPlayerDocumentFolder(child, depth + 1)).join("")}
-    </div>
+      </div>
+    </section>
   `;
 }
 
@@ -308,7 +388,7 @@ function renderDocumentStorage() {
     <div class="card documentStorageCard">
       <div class="documentStorageHeader">
         <div>
-          <div class="smallMuted">Salix Dokumentenspeicher</div>
+          <div class="smallMuted">Speicher für Teamdokumente</div>
           <strong>${formatDocumentBytes(storage.availableBytes)} verfügbar</strong>
         </div>
         <span>${formatDocumentBytes(storage.usedBytes)} von ${formatDocumentBytes(storage.limitBytes)}</span>
@@ -316,7 +396,7 @@ function renderDocumentStorage() {
       <div class="documentStorageTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
         <span style="width:${percent}%"></span>
       </div>
-      <p class="smallMuted">Maximale Größe je PDF: ${formatDocumentBytes(storage.maxFileSizeBytes)}</p>
+      <p class="documentHint">Maximal ${formatDocumentBytes(storage.maxFileSizeBytes)} pro PDF.</p>
     </div>
   `;
 }
@@ -340,92 +420,146 @@ function renderDocumentsView() {
   }
 
   const roots = getRootDocumentFolders();
-
-  if (!isDocumentCoach()) {
-    content.innerHTML = `
-      <div class="documentIntro card">
-        <div class="documentIntroIcon" aria-hidden="true">PDF</div>
-        <div>
-          <h2>Teamdokumente</h2>
-          <p class="smallMuted">Hier siehst du ausschließlich Ordner und Dateien, die für deine Unit freigegeben sind.</p>
-        </div>
-      </div>
-      <div class="documentTree playerDocumentTree">
-        ${roots.map(folder => renderPlayerDocumentFolder(folder)).join("")}
-        ${roots.length === 0 ? `<div class="card"><p class="smallMuted">Für deine Unit sind derzeit keine Dokumentordner freigegeben.</p></div>` : ""}
-      </div>
-    `;
-    return;
-  }
-
+  const staff = isDocumentCoach();
   content.innerHTML = `
-    ${renderDocumentStorage()}
-    <div class="card documentCreateFolderCard">
-      <div class="documentSectionHeading">
-        <div>
-          <h2>Neuen Ordner anlegen</h2>
-          <p class="smallMuted">Die Freigabe gilt für den Ordner und begrenzt alle enthaltenen Unterordner und Dateien.</p>
+    ${staff ? `
+      ${renderDocumentStorage()}
+      <details class="card documentCreateFolderCard" ${roots.length ? "" : "open"}>
+        <summary>Neuen Ordner anlegen</summary>
+        <div class="documentFolderEditGrid">
+          <div class="field">
+            <label for="documentNewFolderName">Ordnername</label>
+            <input id="documentNewFolderName" class="input" maxlength="120" placeholder="z. B. Playbooks" />
+          </div>
+          <div class="field">
+            <label for="documentNewFolderParent">Übergeordneter Ordner</label>
+            <select id="documentNewFolderParent" class="select" onchange="syncDocumentFolderUnitOptions(this.value,'documentNewFolderUnits')">${renderDocumentParentOptions()}</select>
+          </div>
         </div>
-      </div>
-      <div class="documentFolderEditGrid">
         <div class="field">
-          <label for="documentNewFolderName">Ordnername</label>
-          <input id="documentNewFolderName" class="input" placeholder="z. B. Playbooks" />
+          <label>Freigabe für Spieler</label>
+          <span class="documentHint">Ohne Auswahl sehen nur Coaches und Admins den Ordner. Du kannst ihn auch ohne PDF anlegen.</span>
+          ${renderDocumentUnitSelector("documentNewFolderUnits")}
         </div>
-        <div class="field">
-          <label for="documentNewFolderParent">Übergeordneter Ordner</label>
-          <select id="documentNewFolderParent" class="select" onchange="syncDocumentFolderUnitOptions(this.value,'documentNewFolderUnits')">${renderDocumentParentOptions()}</select>
-        </div>
-      </div>
-      <div class="field">
-        <label>Sichtbar für Positionen</label>
-        ${renderDocumentUnitSelector("documentNewFolderUnits", unitOrder)}
-      </div>
-      <button class="button" type="button" onclick="createDocumentFolder()">Ordner anlegen</button>
+        <button class="button" type="button" onclick="createDocumentFolder()">Ordner anlegen</button>
+      </details>
+    ` : ""}
+    <div class="documentLibraryHeading">
+      <h2>${staff ? "Ordner" : "Teamdokumente"}</h2>
+      <button class="secondaryButton" type="button" onclick="reloadDocumentsView()">Aktualisieren</button>
     </div>
-
-    <div class="documentSectionHeading documentLibraryHeading">
-      <div>
-        <h2>Ordnerstruktur</h2>
-        <p class="smallMuted">Mit den Pfeilen änderst du die Reihenfolge innerhalb derselben Ebene.</p>
-      </div>
-    </div>
-    <div class="documentTree coachDocumentTree">
-      ${roots.map(folder => renderCoachDocumentFolder(folder)).join("")}
-      ${roots.length === 0 ? `<div class="card"><p class="smallMuted">Lege den ersten Ordner für eure Dokumente an.</p></div>` : ""}
+    <div class="documentFeedback" role="status" aria-live="polite" hidden></div>
+    <div class="documentTree ${staff ? "coachDocumentTree" : "playerDocumentTree"}">
+      ${roots.map((folder, i) => renderDocumentFolder(folder, staff, roots, i)).join("")}
+      ${roots.length ? "" : `<div class="card"><p class="smallMuted">${staff ? "Noch keine Ordner vorhanden." : "Für deine Units sind derzeit keine Ordner freigegeben."}</p></div>`}
     </div>
   `;
 }
 
 async function reloadDocumentsView() {
-  await loadDocuments();
-  renderDocumentsView();
-}
-
-async function refreshDocumentManager() {
+  if (documentLibrary.busy) return;
+  const owner = state.currentUser;
+  state.editingDocumentFolderId = state.editingDocumentFileId = null;
   await loadDocuments({ silent: true });
-  renderDocumentsView();
+  if (state.currentView === "documents" && owner === state.currentUser) renderDocumentsView();
 }
 
-async function createDocumentFolder() {
-  const name = document.getElementById("documentNewFolderName")?.value?.trim() || "";
-  const parentId = document.getElementById("documentNewFolderParent")?.value || "";
-  const units = getDocumentUnitSelection("documentNewFolderUnits");
-  if (!name) return alert("Bitte einen Ordnernamen eingeben.");
-  if (!units.length) return alert("Bitte mindestens eine Position auswählen.");
+function showDocumentFeedback(message, failed = false) {
+  const panel = document.querySelector(".documentFeedback");
+  if (!panel) return;
+  panel.textContent = message;
+  panel.classList.toggle("isError", failed);
+  panel.hidden = false;
+  if (failed) panel.scrollIntoView({ block: "nearest" });
+}
 
-  try {
-    await requestDocuments("", { method: "POST", body: { action: "create-folder", name, parentId, units } });
-    await refreshDocumentManager();
-  } catch (error) {
-    alert(error.message || "Der Ordner konnte nicht angelegt werden.");
+function expandDocumentPath(folderId) {
+  const seen = new Set();
+  while (folderId && !seen.has(folderId)) {
+    seen.add(folderId);
+    documentLibrary.expanded.add(folderId);
+    folderId = getDocumentFolder(folderId)?.parentId;
   }
+}
+
+// A second tap must not duplicate a write. Only use the matching server response,
+// and never repaint a different view or another user's document library.
+async function changeDocuments(body, message, uploadFile) {
+  if (documentLibrary.busy || !isDocumentCoach()) return;
+  const owner = state.currentUser;
+  const id = ++documentLibrary.requestId;
+  const current = () => state.currentView === "documents" && state.currentUser === owner && id === documentLibrary.requestId;
+  const post = data => requestDocuments("", { method: "POST", body: { ...data, revision: documentLibrary.revision } });
+  documentLibrary.busy = true;
+  try {
+    let result = await post(body);
+    if (uploadFile) {
+      if (!current()) return;
+      const { error } = await supabaseClient.storage.from("salix-documents")
+        .uploadToSignedUrl(result.path, result.token, uploadFile, { contentType: "application/pdf", upsert: false });
+      if (error) throw new Error("Die PDF konnte nicht übertragen werden. Bitte prüfe die Verbindung.");
+      if (owner !== state.currentUser) return;
+      const finish = {
+        action: "finalize-upload", folderId: body.folderId, fileId: result.fileId,
+        path: result.path, name: result.name, units: result.units
+      };
+      // Retry the same upload ID after temporary failures, never transfer a second copy.
+      try {
+        result = await post(finish);
+      } catch (error) {
+        if (error.status && error.status < 500 && !error.conflict) throw error;
+        if (owner !== state.currentUser) return;
+        result = await post(finish);
+      }
+    }
+    if (!current()) return;
+    if (!result.success) throw new Error("Speicherung nicht bestätigt. Bitte aktualisiere die Ablage.");
+    const library = result.library || await requestDocuments();
+    if (!current()) return;
+    applyDocumentLibrary(library);
+    state.editingDocumentFolderId = state.editingDocumentFileId = null;
+    const target = result.folder?.id || result.file?.folderId || body.folderId;
+    if (body.action === "delete-folder") documentLibrary.expanded.delete(body.folderId);
+    else expandDocumentPath(target);
+    renderDocumentsView();
+    showDocumentFeedback(message);
+    const card = document.getElementById("folder-" + target);
+    if (card && body.action !== "delete-folder") {
+      card.querySelector(".documentFolderToggle")?.scrollIntoView({ block: "nearest" });
+    }
+  } catch (error) {
+    if (!current()) return;
+    if (error.library || error.conflict || error.status === 404 || error.status === 403 || error.status === 401) {
+      state.editingDocumentFolderId = state.editingDocumentFileId = null;
+      if (error.library) applyDocumentLibrary(error.library);
+      else {
+        const latest = await loadDocuments({ silent: true });
+        if (owner !== state.currentUser || state.currentView !== "documents") return;
+        if (!latest) return renderDocumentsView();
+      }
+      renderDocumentsView();
+    }
+    showDocumentFeedback(error.conflict
+      ? "Jemand hat die Ablage geändert. Die aktuelle Version ist geladen. Bitte prüfe deine Änderung und versuche es erneut."
+      : error.message || "Bitte prüfe deine Verbindung und aktualisiere die Ablage.", true);
+  } finally {
+    documentLibrary.busy = false;
+  }
+}
+
+function createDocumentFolder() {
+  const name = document.getElementById("documentNewFolderName").value.trim();
+  const parentId = document.getElementById("documentNewFolderParent").value;
+  const units = getDocumentUnitSelection("documentNewFolderUnits");
+  if (!name) return showDocumentFeedback("Bitte einen Ordnernamen eingeben.", true);
+  return changeDocuments({ action: "create-folder", name, parentId, units }, `Ordner „${name}“ angelegt.`);
 }
 
 function startDocumentFolderEdit(folderId) {
   state.editingDocumentFolderId = folderId;
   state.editingDocumentFileId = null;
   renderDocumentsView();
+  document.getElementById("documentFolderName-" + folderId)?.focus();
 }
 
 function cancelDocumentFolderEdit() {
@@ -433,86 +567,40 @@ function cancelDocumentFolderEdit() {
   renderDocumentsView();
 }
 
-async function updateDocumentFolder(folderId) {
-  const name = document.getElementById(`documentFolderName-${folderId}`)?.value?.trim() || "";
-  const parentId = document.getElementById(`documentFolderParent-${folderId}`)?.value || "";
+function updateDocumentFolder(folderId) {
+  const name = document.getElementById(`documentFolderName-${folderId}`).value.trim();
+  const parentId = document.getElementById(`documentFolderParent-${folderId}`).value;
   const units = getDocumentUnitSelection(`documentFolderUnits-${folderId}`);
-  if (!name) return alert("Bitte einen Ordnernamen eingeben.");
-  if (!units.length) return alert("Bitte mindestens eine Position auswählen.");
-
-  try {
-    await requestDocuments("", { method: "POST", body: { action: "update-folder", folderId, name, parentId, units } });
-    state.editingDocumentFolderId = null;
-    await refreshDocumentManager();
-  } catch (error) {
-    alert(error.message || "Der Ordner konnte nicht gespeichert werden.");
-  }
+  if (!name) return showDocumentFeedback("Bitte einen Ordnernamen eingeben.", true);
+  return changeDocuments({ action: "update-folder", folderId, name, parentId, units }, "Ordner gespeichert.");
 }
 
-async function moveDocumentFolder(folderId, direction) {
-  try {
-    await requestDocuments("", { method: "POST", body: { action: "move-folder", folderId, direction } });
-    await refreshDocumentManager();
-  } catch (error) {
-    alert(error.message || "Die Ordnerreihenfolge konnte nicht geändert werden.");
-  }
+function moveDocumentFolder(folderId, direction) {
+  return changeDocuments({ action: "move-folder", folderId, direction }, "Reihenfolge gespeichert.");
 }
 
-async function deleteDocumentFolder(folderId) {
+function deleteDocumentFolder(folderId) {
   const folder = getDocumentFolder(folderId);
-  if (!folder || !window.confirm(`Ordner „${folder.name}“ wirklich löschen?`)) return;
-  try {
-    await requestDocuments("", { method: "POST", body: { action: "delete-folder", folderId } });
-    await refreshDocumentManager();
-  } catch (error) {
-    alert(error.message || "Der Ordner konnte nicht gelöscht werden.");
-  }
+  if (!folder || !window.confirm(`Leeren Ordner „${documentFolderPath(folder)}“ löschen?`)) return;
+  return changeDocuments({ action: "delete-folder", folderId }, `Ordner „${folder.name}“ gelöscht.`);
 }
 
-async function uploadDocument(folderId) {
-  const input = document.getElementById(`documentUpload-${folderId}`);
-  const file = input?.files?.[0];
+function uploadDocument(folderId) {
+  const file = document.getElementById(`documentUpload-${folderId}`)?.files?.[0];
   const units = getDocumentUnitSelection(`documentUploadUnits-${folderId}`);
-  if (!file) return alert("Bitte zuerst eine PDF-Datei auswählen.");
-  if (!file.name.toLowerCase().endsWith(".pdf")) return alert("Es sind nur PDF-Dateien erlaubt.");
-  if (!units.length) return alert("Bitte mindestens eine Position auswählen.");
-
-  try {
-    const prepared = await requestDocuments("", {
-      method: "POST",
-      body: { action: "prepare-upload", folderId, fileName: file.name, name: file.name, size: file.size, units }
-    });
-    const { error } = await supabaseClient.storage
-      .from("salix-documents")
-      .uploadToSignedUrl(prepared.path, prepared.token, file, {
-        contentType: "application/pdf",
-        upsert: false
-      });
-    if (error) throw error;
-
-    await requestDocuments("", {
-      method: "POST",
-      body: {
-        action: "finalize-upload",
-        folderId,
-        fileId: prepared.fileId,
-        path: prepared.path,
-        name: prepared.name,
-        size: file.size,
-        units: prepared.units
-      }
-    });
-    await refreshDocumentManager();
-  } catch (error) {
-    console.error("Fehler beim PDF-Upload:", error);
-    alert(error.message || "Die PDF-Datei konnte nicht hochgeladen werden.");
+  if (!file || !file.name.toLowerCase().endsWith(".pdf")) return showDocumentFeedback("Bitte eine PDF auswählen.", true);
+  if (!file.size || file.size > documentLibrary.storage.maxFileSizeBytes) {
+    return showDocumentFeedback("Die PDF ist leer oder überschreitet die maximale Dateigröße.", true);
   }
+  if (file.size > documentLibrary.storage.availableBytes) return showDocumentFeedback("Zu wenig Speicherplatz für diese PDF.", true);
+  return changeDocuments({ action: "prepare-upload", folderId, fileName: file.name, size: file.size, units }, "PDF hochgeladen.", file);
 }
 
 function startDocumentFileEdit(fileId) {
   state.editingDocumentFileId = fileId;
   state.editingDocumentFolderId = null;
   renderDocumentsView();
+  document.getElementById("documentFileName-" + fileId)?.focus();
 }
 
 function cancelDocumentFileEdit() {
@@ -520,30 +608,18 @@ function cancelDocumentFileEdit() {
   renderDocumentsView();
 }
 
-async function updateDocumentFile(fileId) {
-  const name = document.getElementById(`documentFileName-${fileId}`)?.value?.trim() || "";
+function updateDocumentFile(fileId) {
+  const name = document.getElementById(`documentFileName-${fileId}`).value.trim();
+  const folderId = document.getElementById(`documentFileFolder-${fileId}`).value;
   const units = getDocumentUnitSelection(`documentFileUnits-${fileId}`);
-  if (!name) return alert("Bitte einen Dateinamen eingeben.");
-  if (!units.length) return alert("Bitte mindestens eine Position auswählen.");
-
-  try {
-    await requestDocuments("", { method: "POST", body: { action: "update-file", fileId, name, units } });
-    state.editingDocumentFileId = null;
-    await refreshDocumentManager();
-  } catch (error) {
-    alert(error.message || "Die Datei konnte nicht gespeichert werden.");
-  }
+  if (!name) return showDocumentFeedback("Bitte einen Dateinamen eingeben.", true);
+  return changeDocuments({ action: "update-file", fileId, folderId, name, units }, "PDF gespeichert.");
 }
 
-async function deleteDocumentFile(fileId) {
+function deleteDocumentFile(fileId) {
   const file = documentLibrary.files.find(item => item.id === fileId);
-  if (!file || !window.confirm(`Datei „${file.name}“ wirklich löschen?`)) return;
-  try {
-    await requestDocuments("", { method: "POST", body: { action: "delete-file", fileId } });
-    await refreshDocumentManager();
-  } catch (error) {
-    alert(error.message || "Die Datei konnte nicht gelöscht werden.");
-  }
+  if (!file || !window.confirm(`PDF „${file.name}“ endgültig löschen?`)) return;
+  return changeDocuments({ action: "delete-file", fileId, folderId: file.folderId }, `PDF „${file.name}“ gelöscht.`);
 }
 
 async function openDocument(fileId) {
@@ -555,11 +631,18 @@ async function openDocument(fileId) {
   }
 
   try {
+    const owner = state.currentUser;
     const result = await requestDocuments(`?action=download&fileId=${encodeURIComponent(fileId)}`);
+    if (state.currentUser !== owner) {
+      newTab?.close();
+      return;
+    }
+    if (!result.signedUrl) throw new Error("Die PDF konnte nicht geöffnet werden.");
     if (newTab) newTab.location.replace(result.signedUrl);
     else window.location.assign(result.signedUrl);
   } catch (error) {
     if (newTab) newTab.close();
-    alert(error.message || "Die Datei konnte nicht geöffnet werden.");
+    if ([401, 403, 404].includes(error.status) && state.currentView === "documents") await reloadDocumentsView();
+    showDocumentFeedback(error.message || "Die Datei konnte nicht geöffnet werden.", true);
   }
 }

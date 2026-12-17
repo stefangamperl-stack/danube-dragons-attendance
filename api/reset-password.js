@@ -59,7 +59,7 @@ export default async function handler(req, res) {
     if (profile.role !== targetConfig.allowedRole) {
       return res.status(403).json({
         error: profile.role === "headAdmin"
-          ? "Passwörter von Hauptadmins können hier nicht zurückgesetzt werden."
+          ? "Passwörter von Admins können hier nicht zurückgesetzt werden."
           : "Die Benutzerrolle passt nicht zum ausgewählten Konto."
       });
     }

@@ -595,6 +595,7 @@
       text-underline-offset: 3px;
     }
 
+    #appScreen:has(.documentTree, .documentErrorCard) ~ .pwaInstallButton,
     #loginScreen:not(.hidden) ~ .pwaInstallButton {
       display: none;
     }
@@ -1601,19 +1602,93 @@
     }
 
     .documentStorageCard,
-    .documentCreateFolderCard,
-    .documentIntro {
-      margin-bottom: 18px;
+    .documentCreateFolderCard {
+      margin-bottom: 14px;
     }
 
     .documentStorageHeader,
-    .documentFolderHeader,
-    .documentSectionHeading,
-    .documentIntro {
+    .documentLibraryHeading {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .documentLibraryHeading { margin: 22px 0 12px; }
+    .documentLibraryHeading h2 { margin: 0; font-size: 21px; }
+
+    .documentFeedback {
+      padding: 12px 15px;
+      margin-bottom: 12px;
+      border: 1px solid #2b654a;
+      border-radius: 12px;
+      background: #103828;
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+    }
+
+    .documentFeedback.isError {
+      border-color: #9f5348;
+      background: #3c2019;
+      color: #fed7cc;
+    }
+
+    .documentHint {
+      font-size: 13px;
+      line-height: 1.5;
+      color: #abc2b9;
+      margin: 7px 0 0;
+    }
+
+    .documentSharingLabel {
+      display: block;
+      color: #8de7b8;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .documentSharingActions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .documentSharingActions button {
+      background: none;
+      border: 0;
+      color: #b6dacc;
+      cursor: pointer;
+      font-size: 14px;
+      padding: 10px 0;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .documentCreateFolderCard summary,
+    .documentUploadBox summary {
+      font-weight: 700;
+      color: #b4f1d4;
+      cursor: pointer;
+      line-height: 1.5;
+      padding: 5px 0;
+    }
+
+    .documentCreateFolderCard[open] summary,
+    .documentUploadBox[open] summary {
+      margin-bottom: 14px;
+    }
+
+    .documentCreateFolderCard .field,
+    .documentTree .field {
+      min-width: 0;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .documentTree button:disabled,
+    .documentCreateFolderCard button:disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
     }
 
     .documentStorageHeader > span {
@@ -1691,59 +1766,66 @@
       cursor: not-allowed;
     }
 
-    .documentLibraryHeading {
-      margin: 26px 2px 12px;
-    }
-
-    .documentLibraryHeading h2,
-    .documentSectionHeading h2,
-    .documentIntro h2 {
-      margin-bottom: 4px;
-    }
-
     .documentTreeBranch {
+      min-width: 0;
       margin-left: calc(var(--document-depth, 0) * 18px);
     }
 
-    .documentTreeBranch + .documentTreeBranch {
-      margin-top: 12px;
-    }
-
+    .documentTreeBranch + .documentTreeBranch,
     .documentTreeBranch .documentTreeBranch {
-      position: relative;
-      margin-top: 12px;
-    }
-
-    .documentTreeBranch .documentTreeBranch::before {
-      position: absolute;
-      top: -12px;
-      bottom: 18px;
-      left: -10px;
-      width: 1px;
-      background: #29453a;
-      content: "";
+      margin-top: 10px;
     }
 
     .documentFolderCard {
-      padding: 18px;
+      padding: 14px 18px;
       border: 1px solid #29493c;
       border-radius: 16px;
-      background: linear-gradient(145deg, rgba(15, 37, 28, 0.98), rgba(12, 29, 23, 0.98));
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
+      background: #0e241c;
     }
 
+    .documentFolderCard:has(> .documentFolderToggle[aria-expanded=true]) {
+      border-color: #397a60;
+    }
+
+    .documentFolderCard .documentFolderCard {
+      padding: 6px 0 0 10px;
+      border: 0;
+      border-left: 2px solid #335c49;
+      border-radius: 0;
+      background: none;
+    }
+
+    .documentFolderToggle {
+      width: 100%;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: center;
+      text-align: left;
+      color: #82dbb0;
+      cursor: pointer;
+      background: none;
+      border: 0;
+      padding: 3px 0;
+      min-height: 48px;
+    }
+
+    .documentFolderToggle[aria-expanded=true] { margin-bottom: 14px; }
+    .documentFolderToggle[aria-expanded=true] .documentChevron { transform: rotate(180deg); }
+    .documentChevron { font-size: 22px; line-height: 1; }
     .documentFolderTitle {
+      display: block;
       margin-bottom: 4px;
       color: #f0fff7;
-      font-size: 18px;
-      font-weight: 700;
+      font-size: 17px;
+      overflow-wrap: anywhere;
     }
-
-    .documentFolderTitle > span {
-      display: inline-block;
-      margin-right: 5px;
-      color: #67d6a5;
-    }
+    .documentFolderCount { color: #a4b9b1; font-size: 13px; }
+    .documentPending { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; }
+    .documentTree .rowActions { flex-wrap: wrap; }
+    .documentTree button { overflow-wrap: anywhere; }
+    :is(.documentTree, .documentCreateFolderCard, .documentFeedback) :is(button, input, select, summary),
+    .documentFeedback { scroll-margin-block: 16px calc(88px + var(--safe-bottom)); }
 
     .documentFolderActions,
     .documentFileActions {
@@ -1790,8 +1872,7 @@
       padding: 16px;
     }
 
-    .documentFileIcon,
-    .documentIntroIcon {
+    .documentFileIcon {
       display: flex;
       width: 46px;
       height: 46px;
@@ -1804,14 +1885,6 @@
       font-size: 11px;
       font-weight: 800;
       letter-spacing: 0.04em;
-    }
-
-    .documentIntroIcon {
-      width: 58px;
-      height: 58px;
-      flex-basis: 58px;
-      border-radius: 16px;
-      font-size: 13px;
     }
 
     .documentFileInfo {
@@ -1846,7 +1919,7 @@
       padding: 8px 2px;
     }
 
-    .playerDocumentFolder .documentFileActions .secondaryButton {
+    .playerDocumentTree .documentFileActions .secondaryButton {
       min-width: 96px;
     }
 
@@ -1855,18 +1928,21 @@
     }
 
     @media (max-width: 700px) {
+      .documentFolderCard .documentFolderCard { padding-left: 0; border-left: 0; }
+      .documentFolderCard .documentFolderCard > .documentFolderToggle {
+        padding-left: 10px;
+        border-left: 2px solid #4e9671;
+      }
       .documentFolderEditGrid {
         grid-template-columns: 1fr;
         gap: 0;
       }
 
       .documentTreeBranch {
-        margin-left: calc(var(--document-depth, 0) * 8px);
+        margin-left: 0;
       }
 
-      .documentFolderHeader,
-      .documentStorageHeader,
-      .documentSectionHeading {
+      .documentStorageHeader {
         align-items: stretch;
         flex-direction: column;
       }
@@ -1904,7 +1980,7 @@
         padding-left: 8px;
       }
 
-      .playerDocumentFolder .documentFileActions {
+      .playerDocumentTree .documentFileActions {
         grid-template-columns: 1fr;
       }
     }
@@ -2122,13 +2198,18 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
+      .documentTree .documentFileEditing { padding: 10px; }
+      .documentTree .rowActions > button { padding: 0 10px; flex: 1; }
+      .documentTree .documentUnitOption { min-height: 42px; }
+
       .documentFolderActions .iconButton {
         width: 100%;
       }
 
       .documentFileActions {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
+      .documentFileActions button:first-child { grid-column: 1 / -1; }
 
       .documentUnitGrid {
         display: grid;

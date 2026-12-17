@@ -32,3 +32,15 @@ Vercel stellt die App automatisch über HTTPS bereit. `vercel.json` sorgt dafür
 ## Sicherheit
 
 Im Frontend darf ausschließlich der öffentliche Supabase Anon Key verwendet werden. Der Service Role Key gehört nur in geschützte Vercel Umgebungsvariablen. Zugriffsrechte müssen zusätzlich über Supabase Row Level Security abgesichert sein.
+
+## Dokumente
+
+Die sichtbaren Rollen Coach und Admin entsprechen weiterhin den gespeicherten Werten `adminCoach` und `headAdmin`. Beide dürfen die Ablage verwalten. Die zweite Unit erweitert nur den Dokumentzugriff. Spieler brauchen über den gesamten Ordnerpfad bis zum PDF eine gemeinsame freigegebene Unit. Ohne ausgewählte Unit sehen nur Coaches und Admins den Eintrag. Neue Downloadlinks werden bei jedem Öffnen geprüft und gelten 90 Sekunden.
+
+Im privaten Bucket `salix-documents` liest Salix die vorhandenen Dateien `_meta/folders.json`, `_meta/files.json` und `_meta/player-units.json` bis zur ersten Änderung. Danach ist die neueste nummerierte JSON-Datei unter `_meta/revisions` maßgeblich. Eine Speicherung legt eine gemeinsame Version ohne Überschreiben an. Bei Konflikten werden neue Ordner erneut geprüft. Bei konkurrierenden Bearbeitungen lädt die App den aktuellen Stand. Salix behält die vorherige Version und entfernt ältere Zwischenstände. Die PDFs bleiben beim Verschieben am bisherigen privaten Speicherort.
+
+Vor der ersten Änderung in Produktion die Vorschau mit getrenntem Testspeicher verwenden. Nach der Umstellung würde eine alte API nur die ursprünglichen Indizes lesen. Für einen Rückwechsel den Schreibzugriff anhalten und zuerst die aktuellen Ordner, Dateien und Unit-Zuordnungen aus der neuesten Version übernehmen. Ein Verzeichnis enthält keine Sicherung der PDF-Inhalte. Bei einer unterbrochenen Löschung zeigt die App „Löschen abschließen“ an und sperrt neue Downloads. Der Speicherbalken zählt registrierte PDFs gegen das konfigurierte Limit `SALIX_DOCUMENT_STORAGE_LIMIT_BYTES` (standardmäßig 1 GiB). Nicht abgeschlossene Übertragungen und Verzeichnisdateien sind darin nicht enthalten.
+
+## Tests
+
+`npm ci` installiert die Abhängigkeiten. `npm test` prüft die API und die Zugriffsregeln mit isolierten Daten. `npm run test:documents` prüft zusätzlich die Oberfläche mit Chromium bei 320, 390 und 1280 Pixeln Breite. Bei Bedarf lässt sich der Pfad zur Chromium-Datei über `CHROMIUM_PATH` setzen. Die Tests simulieren die Antworten des Speicherdienstes. Die absichtlich ausgelösten Verbindungsfehler erscheinen im Testprotokoll.

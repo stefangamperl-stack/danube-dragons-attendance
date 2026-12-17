@@ -833,7 +833,7 @@ async function createPlayer() {
 async function createCoach() {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Coaches anlegen.");
+      alert("Nur Admins dürfen Coaches anlegen.");
       return;
     }
 
@@ -901,7 +901,7 @@ async function createCoach() {
 async function createTraining() {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Trainings anlegen.");
+      alert("Nur Coaches und Admins dürfen Trainings anlegen.");
       return;
     }
 
@@ -982,7 +982,7 @@ function changeTrainingSelection(trainingId) {
 async function updateTraining() {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Trainings bearbeiten.");
+      alert("Nur Coaches und Admins dürfen Trainings bearbeiten.");
       return;
     }
 
@@ -1044,7 +1044,7 @@ async function updateTraining() {
 async function deleteTraining(trainingId) {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Trainings löschen.");
+      alert("Nur Admins dürfen Trainings löschen.");
       return;
     }
 
@@ -1269,7 +1269,7 @@ async function updatePlayer() {
 async function updateCoach() {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Coaches bearbeiten.");
+      alert("Nur Admins dürfen Coaches bearbeiten.");
       return;
     }
 
@@ -1416,7 +1416,7 @@ async function updateCoach() {
 async function resetPasswordToDefault(targetType, targetId) {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Passwörter zurücksetzen.");
+      alert("Nur Admins dürfen Passwörter zurücksetzen.");
       return;
     }
 
@@ -1437,7 +1437,7 @@ async function resetPasswordToDefault(targetType, targetId) {
     }
 
     if (!isPlayer && target.role === "headAdmin") {
-      alert("Passwörter von Hauptadmins werden nicht über diese Funktion zurückgesetzt.");
+      alert("Passwörter von Admins werden nicht über diese Funktion zurückgesetzt.");
       return;
     }
 
@@ -1485,7 +1485,7 @@ async function resetPasswordToDefault(targetType, targetId) {
 async function activateCoachLogin(coachId) {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Coach-Logins aktivieren.");
+      alert("Nur Admins dürfen Coach-Logins aktivieren.");
       return;
     }
 
@@ -1501,7 +1501,7 @@ async function activateCoachLogin(coachId) {
     }
 
     if (coach.role === "headAdmin") {
-      alert("Logins für Hauptadmins werden nicht über diese Funktion aktiviert.");
+      alert("Logins für Admins werden nicht über diese Funktion aktiviert.");
       return;
     }
 
@@ -1549,7 +1549,7 @@ async function activateCoachLogin(coachId) {
 async function deletePlayer(playerId) {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Spieler löschen.");
+      alert("Nur Admins dürfen Spieler löschen.");
       return;
     }
 
@@ -1634,7 +1634,7 @@ async function deletePlayer(playerId) {
 async function deleteCoach(coachId) {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf Coaches löschen.");
+      alert("Nur Admins dürfen Coaches löschen.");
       return;
     }
 
@@ -1756,7 +1756,7 @@ async function deleteCoach(coachId) {
 async function importRosterCsv() {
   try {
     if (state.currentUser?.role !== "headAdmin") {
-      alert("Nur der Hauptadmin darf einen Kader importieren.");
+      alert("Nur Admins dürfen einen Kader importieren.");
       return;
     }
 
@@ -1952,7 +1952,7 @@ function setReportsSort(key) {
 async function setCoachResponse(trainingId, playerId, status) {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Antworten bearbeiten.");
+      alert("Nur Coaches und Admins dürfen Antworten bearbeiten.");
       return;
     }
 
@@ -2208,7 +2208,7 @@ function cancelLimitationEdit() {
 async function createLimitation() {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Limitations anlegen.");
+      alert("Nur Coaches und Admins dürfen Limitations anlegen.");
       return;
     }
 
@@ -2259,7 +2259,7 @@ async function createLimitation() {
 async function updateLimitation() {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Limitations bearbeiten.");
+      alert("Nur Coaches und Admins dürfen Limitations bearbeiten.");
       return;
     }
 
@@ -2320,7 +2320,7 @@ async function updateLimitation() {
 async function deleteLimitation(playerId, limitationId) {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Limitations löschen.");
+      alert("Nur Coaches und Admins dürfen Limitations löschen.");
       return;
     }
 
@@ -2369,7 +2369,7 @@ async function deleteLimitation(playerId, limitationId) {
 async function setPlayerFit(playerId) {
   try {
     if (state.currentUser?.role !== "adminCoach" && state.currentUser?.role !== "headAdmin") {
-      alert("Nur Coaches oder der Hauptadmin dürfen Spieler auf Fit setzen.");
+      alert("Nur Coaches und Admins dürfen Spieler auf Fit setzen.");
       return;
     }
 

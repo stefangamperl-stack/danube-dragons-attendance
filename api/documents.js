@@ -6,7 +6,6 @@ import {
   MAX_DOCUMENT_FILE_SIZE,
   cleanDocumentName,
   createDocumentId,
-  documentUnitsAllow,
   documentUnitsAreSubset,
   ensureDocumentBucket,
   getDocumentStorageLimitBytes,
@@ -14,9 +13,9 @@ import {
   getFolderDescendantIds,
   loadDocumentMetadata,
   normalizeDocumentUnits,
-  saveDocumentFiles,
-  saveDocumentFolders,
-  saveDocumentPlayerUnits,
+  DocumentConflictError,
+  DocumentStoreError,
+  saveDocumentMetadata,
   sortDocumentFolders
 } from "../lib/documentStore.js";
 
@@ -45,33 +44,83 @@ async function loadPlayerForProfile(adminClient, profileId) {
 }
 
 function filterDocumentsForPlayer(metadata, player) {
-  const playerUnits = normalizeDocumentUnits([
-    player.unit,
-    metadata.playerUnits[player.id]
-  ]);
+  const playerUnits = normalizeDocumentUnits([player.unit, metadata.playerUnits[player.id]]);
+  const byId = new Map(metadata.folders.map(folder => [folder.id, folder]));
+  // Check every ancestor, even for inconsistent older entries. Require the same
+  // unit all the way from the root to the PDF for both listing and download.
+  function visible(folderId, unit) {
+    const seen = new Set();
+    while (folderId) {
+      const current = byId.get(folderId);
+      if (!current || seen.has(folderId) || !current.units.includes(unit)) return false;
+      seen.add(folderId);
+      folderId = current.parentId;
+    }
+    return true;
+  }
+  const folders = metadata.folders.filter(folder => playerUnits.some(unit => visible(folder.id, unit)));
+  const files = metadata.files.filter(file => !file.pendingDelete &&
+    playerUnits.some(unit => file.units.includes(unit) && visible(file.folderId, unit)));
+  return { folders: sortDocumentFolders(folders), files, playerUnits };
+}
 
-  const accessibleFolders = new Map(
-    metadata.folders
-      .filter(folder => documentUnitsAllow(folder.units, playerUnits))
-      .map(folder => [folder.id, folder])
-  );
+function sharingUnits(value, allowed = DOCUMENT_UNITS) {
+  if (!Array.isArray(value) || value.some(unit => !normalizeDocumentUnits([unit]).length)) {
+    throw new DocumentValidationError("Bitte prüfe die ausgewählten Positionen.");
+  }
+  const units = normalizeDocumentUnits(value);
+  if (units.length && !documentUnitsAreSubset(units, allowed)) {
+    throw new DocumentValidationError("Du kannst nur Positionen des übergeordneten Ordners freigeben.");
+  }
+  return units; // An explicit empty selection means coaches and admins only.
+}
 
-  const visibleFiles = metadata.files.filter(file =>
-    accessibleFolders.has(file.folderId) && documentUnitsAllow(file.units, playerUnits)
-  );
+function nextFolderOrder(folders, parentId, excludeId) {
+  return folders.reduce((next, folder) => {
+    if (folder.id === excludeId || (folder.parentId || "") !== parentId) return next;
+    return Math.max(next, Number(folder.sortOrder || 0) + 1);
+  }, 0);
+}
 
+function checkFolderName(folders, name, parentId, excludeId) {
+  const key = value => value.normalize("NFC").toLocaleLowerCase("de-AT");
+  if (folders.some(item => item.id !== excludeId && (item.parentId || "") === parentId &&
+      key(item.name) === key(name))) {
+    throw new DocumentValidationError("Auf dieser Ebene gibt es bereits einen Ordner mit diesem Namen.");
+  }
+}
+
+function pdfName(value) {
+  const base = cleanDocumentName(value).replace(/(?:\.pdf)+$/i, "").trim();
+  if (!base) throw new DocumentValidationError("Bitte einen Dateinamen eingeben.");
+  return base.slice(0, 116) + ".pdf";
+}
+
+function coachLibrary(metadata) {
+  const usedBytes = getDocumentUsedBytes(metadata.files);
+  const limitBytes = getDocumentStorageLimitBytes();
   return {
-    folders: sortDocumentFolders([...accessibleFolders.values()]),
-    files: visibleFiles,
-    playerUnits
+    folders: sortDocumentFolders(metadata.folders),
+    files: metadata.files,
+    units: DOCUMENT_UNITS,
+    revision: metadata.revision,
+    storage: {
+      usedBytes, limitBytes, availableBytes: Math.max(0, limitBytes - usedBytes),
+      maxFileSizeBytes: MAX_DOCUMENT_FILE_SIZE
+    }
   };
+}
+
+async function commitChange(res, client, metadata, extra = {}) {
+  await saveDocumentMetadata(client, metadata);
+  return res.status(200).json({ success: true, ...extra, library: coachLibrary(metadata) });
 }
 
 function validateFolderParent(metadata, folderId, parentId, units) {
   if (!parentId) return;
   const parent = metadata.folders.find(folder => folder.id === parentId);
   if (!parent) throw new DocumentValidationError("Der übergeordnete Ordner wurde nicht gefunden.");
-  if (!documentUnitsAreSubset(units, parent.units)) {
+  if (units.length && !documentUnitsAreSubset(units, parent.units)) {
     throw new DocumentValidationError("Unterordner dürfen nur Positionen enthalten, die auch für den übergeordneten Ordner freigegeben sind.");
   }
   if (folderId) {
@@ -90,8 +139,8 @@ async function verifyUploadedPdf(adminClient, path) {
 
   const response = await fetch(signed.signedUrl, { headers: { Range: "bytes=0-7" } });
   if (!response.ok) throw new Error("Datei konnte nicht geprüft werden.");
-  const bytes = Buffer.from(await response.arrayBuffer()).subarray(0, 5).toString("ascii");
-  if (bytes !== "%PDF-") throw new Error("Die hochgeladene Datei ist keine gültige PDF-Datei.");
+  const bytes = Buffer.from(await response.arrayBuffer()).subarray(0, 5).toString("latin1");
+  if (bytes !== "%PDF-") throw new DocumentValidationError("Die hochgeladene Datei hat keine PDF-Kennung.");
 }
 
 async function handleGet(req, res, authorized, metadata, adminClient) {
@@ -111,13 +160,12 @@ async function handleGet(req, res, authorized, metadata, adminClient) {
     const fileId = String(req.query?.fileId || "");
     const file = metadata.files.find(item => item.id === fileId);
     const folder = file ? metadata.folders.find(item => item.id === file.folderId) : null;
-    if (!file || !folder) return res.status(404).json({ error: "Datei wurde nicht gefunden." });
+    if (!file || file.pendingDelete || !folder) return res.status(404).json({ error: "Datei wurde nicht gefunden." });
 
     if (!isCoach(authorized)) {
       const player = await loadPlayerForProfile(adminClient, authorized.profile.id);
       if (!player) return res.status(404).json({ error: "Spielerprofil wurde nicht gefunden." });
-      const units = [player.unit, metadata.playerUnits[player.id]];
-      if (!documentUnitsAllow(folder.units, units) || !documentUnitsAllow(file.units, units)) {
+      if (!filterDocumentsForPlayer(metadata, player).files.some(item => item.id === fileId)) {
         return res.status(403).json({ error: "Diese Datei ist für deine Position nicht freigegeben." });
       }
     }
@@ -131,44 +179,29 @@ async function handleGet(req, res, authorized, metadata, adminClient) {
     return res.status(200).json({ signedUrl: data.signedUrl, expiresIn: 90 });
   }
 
-  const usedBytes = getDocumentUsedBytes(metadata.files);
-  const storageLimitBytes = getDocumentStorageLimitBytes();
-
-  if (isCoach(authorized)) {
-    return res.status(200).json({
-      folders: sortDocumentFolders(metadata.folders),
-      files: metadata.files,
-      units: DOCUMENT_UNITS,
-      storage: {
-        usedBytes,
-        limitBytes: storageLimitBytes,
-        availableBytes: Math.max(0, storageLimitBytes - usedBytes),
-        maxFileSizeBytes: MAX_DOCUMENT_FILE_SIZE
-      }
-    });
-  }
+  if (isCoach(authorized)) return res.status(200).json(coachLibrary(metadata));
 
   const player = await loadPlayerForProfile(adminClient, authorized.profile.id);
   if (!player) return res.status(404).json({ error: "Spielerprofil wurde nicht gefunden." });
   const visible = filterDocumentsForPlayer(metadata, player);
   return res.status(200).json({
-    folders: visible.folders,
-    files: visible.files,
+    folders: visible.folders.map(({ id, name, parentId }) => ({ id, name, parentId })),
+    files: visible.files.map(({ id, name, folderId, size, createdAt }) => ({ id, name, folderId, size, createdAt })),
     units: visible.playerUnits
   });
 }
 
 async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf) {
-  if (!isCoach(authorized)) {
-    return res.status(403).json({ error: "Nur Coaches dürfen Dokumente verwalten." });
-  }
-
   const body = req.body || {};
   const action = String(body.action || "");
 
   if (action === "set-secondary-unit") {
     const playerId = String(body.playerId || "");
     const unit = normalizeDocumentUnits([body.unit])[0] || "";
+    if (!playerId || (body.unit !== "" && !unit)) throw new DocumentValidationError("Bitte prüfe Spieler und Unit.");
+    if (body.previousUnit !== undefined && body.previousUnit !== (metadata.playerUnits[playerId] || "")) {
+      throw new DocumentConflictError();
+    }
     const { data: player, error } = await adminClient
       .from("players")
       .select("id")
@@ -178,47 +211,51 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
 
     if (unit) metadata.playerUnits[playerId] = unit;
     else delete metadata.playerUnits[playerId];
-    await saveDocumentPlayerUnits(adminClient, metadata.playerUnits);
+    await saveDocumentMetadata(adminClient, metadata);
     return res.status(200).json({ success: true, playerId, unit });
+  }
+
+  // New folders are additive. Revalidate their parent and name against the current
+  // list. Edits and deletions must never replace a newer version of an item.
+  if (body.revision !== undefined && body.revision !== metadata.revision &&
+      action !== "finalize-upload" && action !== "create-folder") {
+    throw new DocumentConflictError();
   }
 
   if (action === "create-folder") {
     const name = cleanDocumentName(body.name);
-    const units = normalizeDocumentUnits(body.units);
+    const units = sharingUnits(body.units);
     const parentId = String(body.parentId || "");
     if (!name) return res.status(400).json({ error: "Bitte einen Ordnernamen eingeben." });
-    if (!units.length) return res.status(400).json({ error: "Bitte mindestens eine Position freigeben." });
     validateFolderParent(metadata, null, parentId, units);
 
-    const siblings = metadata.folders.filter(folder => String(folder.parentId || "") === parentId);
+    checkFolderName(metadata.folders, name, parentId);
     const folder = {
       id: createDocumentId("folder"),
       name,
       parentId: parentId || null,
       units,
-      sortOrder: siblings.length,
+      sortOrder: nextFolderOrder(metadata.folders, parentId),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
     metadata.folders.push(folder);
-    await saveDocumentFolders(adminClient, metadata.folders);
-    return res.status(200).json({ success: true, folder });
+    return commitChange(res, adminClient, metadata, { folder });
   }
 
   if (action === "update-folder") {
     const folder = metadata.folders.find(item => item.id === String(body.folderId || ""));
     if (!folder) return res.status(404).json({ error: "Ordner wurde nicht gefunden." });
     const name = cleanDocumentName(body.name);
-    const units = normalizeDocumentUnits(body.units);
+    const units = sharingUnits(body.units);
     const parentId = String(body.parentId || "");
     if (!name) return res.status(400).json({ error: "Bitte einen Ordnernamen eingeben." });
-    if (!units.length) return res.status(400).json({ error: "Bitte mindestens eine Position freigeben." });
     validateFolderParent(metadata, folder.id, parentId, units);
     const incompatibleChild = metadata.folders.find(item =>
-      item.parentId === folder.id && !documentUnitsAreSubset(item.units, units)
+      item.parentId === folder.id && item.units.length && !documentUnitsAreSubset(item.units, units)
     );
     const incompatibleFile = metadata.files.find(item =>
-      item.folderId === folder.id && !documentUnitsAreSubset(item.units, units)
+      item.folderId === folder.id && item.units.length && !documentUnitsAreSubset(item.units, units)
     );
     if (incompatibleChild || incompatibleFile) {
       return res.status(400).json({
@@ -226,16 +263,17 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
       });
     }
 
+    if (folder.name !== name || (folder.parentId || "") !== parentId) {
+      checkFolderName(metadata.folders, name, parentId, folder.id);
+    }
     folder.name = name;
     folder.units = units;
-    if (String(folder.parentId || "") !== parentId) {
-      const siblings = metadata.folders.filter(item => String(item.parentId || "") === parentId && item.id !== folder.id);
+    if ((folder.parentId || "") !== parentId) {
       folder.parentId = parentId || null;
-      folder.sortOrder = siblings.length;
+      folder.sortOrder = nextFolderOrder(metadata.folders, parentId, folder.id);
     }
     folder.updatedAt = new Date().toISOString();
-    await saveDocumentFolders(adminClient, metadata.folders);
-    return res.status(200).json({ success: true, folder });
+    return commitChange(res, adminClient, metadata, { folder });
   }
 
   if (action === "move-folder") {
@@ -246,12 +284,11 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
     const index = siblings.findIndex(item => item.id === folder.id);
     const targetIndex = index + direction;
     if (index < 0 || targetIndex < 0 || targetIndex >= siblings.length) {
-      return res.status(200).json({ success: true });
+      return res.status(200).json({ success: true, library: coachLibrary(metadata) });
     }
     [siblings[index], siblings[targetIndex]] = [siblings[targetIndex], siblings[index]];
     siblings.forEach((item, order) => { item.sortOrder = order; });
-    await saveDocumentFolders(adminClient, metadata.folders);
-    return res.status(200).json({ success: true });
+    return commitChange(res, adminClient, metadata);
   }
 
   if (action === "delete-folder") {
@@ -265,21 +302,21 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
       return res.status(400).json({ error: "Bitte zuerst alle Dateien in diesem Ordner löschen oder verschieben." });
     }
     metadata.folders = metadata.folders.filter(item => item.id !== folderId);
-    await saveDocumentFolders(adminClient, metadata.folders);
-    return res.status(200).json({ success: true });
+    return commitChange(res, adminClient, metadata);
   }
 
   if (action === "prepare-upload") {
     const folder = metadata.folders.find(item => item.id === String(body.folderId || ""));
-    const name = cleanDocumentName(body.name || body.fileName, "Dokument.pdf");
-    const units = normalizeDocumentUnits(body.units);
+    const originalName = String(body.fileName || body.name || "").trim();
+    const units = sharingUnits(body.units);
     const size = Number(body.size || 0);
     if (!folder) return res.status(404).json({ error: "Ordner wurde nicht gefunden." });
-    if (!name.toLowerCase().endsWith(".pdf")) return res.status(400).json({ error: "Es sind nur PDF-Dateien erlaubt." });
-    if (!size || size > MAX_DOCUMENT_FILE_SIZE) return res.status(400).json({ error: "Die PDF-Datei ist zu groß oder leer." });
-    if (!documentUnitsAreSubset(units, folder.units)) {
+    if (!originalName.toLowerCase().endsWith(".pdf")) return res.status(400).json({ error: "Es sind nur PDF-Dateien erlaubt." });
+    if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_DOCUMENT_FILE_SIZE) return res.status(400).json({ error: "Die PDF-Datei ist zu groß oder leer." });
+    if (units.length && !documentUnitsAreSubset(units, folder.units)) {
       return res.status(400).json({ error: "Die Dateifreigabe muss innerhalb der Ordnerfreigabe liegen." });
     }
+    const name = pdfName(originalName);
     const limit = getDocumentStorageLimitBytes();
     if (getDocumentUsedBytes(metadata.files) + size > limit) {
       return res.status(400).json({ error: "Der verfügbare Dokumentenspeicher reicht für diese Datei nicht aus." });
@@ -296,16 +333,22 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
     const fileId = String(body.fileId || "");
     const folder = metadata.folders.find(item => item.id === String(body.folderId || ""));
     const path = String(body.path || "");
-    const requestedName = cleanDocumentName(body.name, "Dokument.pdf");
-    const name = requestedName.toLowerCase().endsWith(".pdf") ? requestedName : `${requestedName}.pdf`;
-    const units = normalizeDocumentUnits(body.units);
+    const name = pdfName(body.name);
+    const units = sharingUnits(body.units);
     if (!folder || !/^file_[0-9a-f-]{36}$/i.test(fileId) || path !== `files/${folder.id}/${fileId}.pdf`) {
       return res.status(400).json({ error: "Uploaddaten sind ungültig." });
     }
-    if (metadata.files.some(item => item.id === fileId)) {
-      return res.status(409).json({ error: "Diese Datei wurde bereits gespeichert." });
+    const stored = metadata.files.find(item => item.id === fileId || item.storagePath === path);
+    if (stored) {
+      // The write may have succeeded but its HTTP response may have been lost.
+      if (stored.id === fileId && stored.storagePath === path && !stored.pendingDelete &&
+          stored.folderId === folder.id && stored.uploadedBy === authorized.user.id &&
+          stored.name === name && JSON.stringify(stored.units) === JSON.stringify(units)) {
+        return res.status(200).json({ success: true, file: stored, library: coachLibrary(metadata) });
+      }
+      throw new DocumentConflictError();
     }
-    if (!documentUnitsAreSubset(units, folder.units)) {
+    if (units.length && !documentUnitsAreSubset(units, folder.units)) {
       return res.status(400).json({ error: "Die Dateifreigabe muss innerhalb der Ordnerfreigabe liegen." });
     }
 
@@ -313,9 +356,10 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
       .from(DOCUMENT_BUCKET)
       .list(`files/${folder.id}`, { search: `${fileId}.pdf`, limit: 10 });
     const object = objects?.find(item => item.name === `${fileId}.pdf`);
-    if (listError || !object) return res.status(400).json({ error: "Die hochgeladene Datei wurde nicht gefunden." });
+    if (listError) throw listError;
+    if (!object) return res.status(400).json({ error: "Die hochgeladene Datei wurde nicht gefunden." });
     const size = Number(object.metadata?.size || 0);
-    if (!size || size > MAX_DOCUMENT_FILE_SIZE) {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_DOCUMENT_FILE_SIZE) {
       await adminClient.storage.from(DOCUMENT_BUCKET).remove([path]);
       return res.status(400).json({ error: "Die PDF-Datei ist zu groß oder leer." });
     }
@@ -327,8 +371,9 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
     try {
       await verifyPdf(adminClient, path);
     } catch (error) {
+      if (!(error instanceof DocumentValidationError)) throw error;
       await adminClient.storage.from(DOCUMENT_BUCKET).remove([path]);
-      return res.status(400).json({ error: error.message || "Die PDF-Datei ist ungültig." });
+      throw error;
     }
 
     const file = {
@@ -344,35 +389,40 @@ async function handlePost(req, res, authorized, metadata, adminClient, verifyPdf
       updatedAt: new Date().toISOString()
     };
     metadata.files.push(file);
-    await saveDocumentFiles(adminClient, metadata.files);
-    return res.status(200).json({ success: true, file });
+    return commitChange(res, adminClient, metadata, { file });
   }
 
   if (action === "update-file") {
     const file = metadata.files.find(item => item.id === String(body.fileId || ""));
     if (!file) return res.status(404).json({ error: "Datei wurde nicht gefunden." });
-    const folder = metadata.folders.find(item => item.id === file.folderId);
-    const name = cleanDocumentName(body.name, file.name);
-    const units = normalizeDocumentUnits(body.units);
-    if (!folder || !name) return res.status(400).json({ error: "Dateiname oder Ordner ist ungültig." });
-    if (!documentUnitsAreSubset(units, folder.units)) {
-      return res.status(400).json({ error: "Die Dateifreigabe muss innerhalb der Ordnerfreigabe liegen." });
-    }
-    file.name = name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`;
+    if (file.pendingDelete) throw new DocumentValidationError("Bitte schließe zuerst das Löschen ab.");
+    const folder = metadata.folders.find(item => item.id === (body.folderId ?? file.folderId));
+    if (!folder) throw new DocumentValidationError("Der Zielordner wurde nicht gefunden.");
+    const units = sharingUnits(body.units, folder.units);
+    file.name = pdfName(body.name);
+    file.folderId = folder.id; // The immutable private storage key does not change.
     file.units = units;
     file.updatedAt = new Date().toISOString();
-    await saveDocumentFiles(adminClient, metadata.files);
-    return res.status(200).json({ success: true, file });
+    return commitChange(res, adminClient, metadata, { file });
   }
 
   if (action === "delete-file") {
     const file = metadata.files.find(item => item.id === String(body.fileId || ""));
     if (!file) return res.status(404).json({ error: "Datei wurde nicht gefunden." });
+    // Persist the intent before removing bytes. A retry can finish either step.
+    if (!file.pendingDelete) {
+      file.pendingDelete = true;
+      await saveDocumentMetadata(adminClient, metadata);
+    }
     const { error } = await adminClient.storage.from(DOCUMENT_BUCKET).remove([file.storagePath]);
-    if (error) return res.status(500).json({ error: "Datei konnte nicht aus dem Speicher gelöscht werden." });
+    if (error && error.code !== "NoSuchKey") {
+      return res.status(503).json({
+        error: "Löschen noch ausständig. Die PDF ist für Spieler gesperrt. Bitte versuche es erneut.",
+        library: coachLibrary(metadata)
+      });
+    }
     metadata.files = metadata.files.filter(item => item.id !== file.id);
-    await saveDocumentFiles(adminClient, metadata.files);
-    return res.status(200).json({ success: true });
+    return commitChange(res, adminClient, metadata);
   }
 
   return res.status(400).json({ error: "Unbekannte Dokumentaktion." });
@@ -384,25 +434,42 @@ export function createDocumentsHandler({
   verifyPdf = verifyUploadedPdf
 } = {}) {
   return async function handler(req, res) {
+    res.setHeader("Cache-Control", "private, no-store");
     if (req.method !== "GET" && req.method !== "POST") {
       return res.status(405).json({ error: "Method not allowed" });
     }
 
     try {
       if (!adminClient) throw new Error("Supabase configuration is missing.");
-      const authorized = await authorize(req, res, adminClient, ALL_ROLES);
+      const authorized = await authorize(req, res, adminClient, req.method === "GET" ? ALL_ROLES : COACH_ROLES);
       if (!authorized) return;
+      if (req.method === "POST" && !isCoach(authorized)) {
+        return res.status(403).json({ error: "Nur Coaches und Admins dürfen Dokumente verwalten." });
+      }
       await ensureDocumentBucket(adminClient);
-      const metadata = await loadDocumentMetadata(adminClient);
-
-      if (req.method === "GET") return handleGet(req, res, authorized, metadata, adminClient);
-      return handlePost(req, res, authorized, metadata, adminClient, verifyPdf);
+      for (let attempt = 0; ; attempt++) {
+        const metadata = await loadDocumentMetadata(adminClient);
+        if (req.method === "GET") return await handleGet(req, res, authorized, metadata, adminClient);
+        try {
+          return await handlePost(req, res, authorized, metadata, adminClient, verifyPdf);
+        } catch (error) {
+          if (!(error instanceof DocumentConflictError) || req.body?.action !== "create-folder" || attempt >= 2) {
+            throw error;
+          }
+        }
+      }
     } catch (error) {
       if (error instanceof DocumentValidationError) {
         return res.status(400).json({ error: error.message });
       }
-      console.error("Dokumentenbereich ist aktuell nicht verfügbar.", error);
-      return res.status(500).json({ error: "Dokumentenbereich ist aktuell nicht verfügbar." });
+      if (error instanceof DocumentConflictError) {
+        return res.status(409).json({ error: error.message, conflict: true });
+      }
+      console.error("Fehler in der Dokumentenablage", error.code || error.status || error.name);
+      return res.status(503).json({
+        error: error instanceof DocumentStoreError ? error.message :
+          "Die Ablage ist gerade nicht erreichbar. Bitte aktualisiere die Ansicht und prüfe den letzten Stand."
+      });
     }
   };
 }

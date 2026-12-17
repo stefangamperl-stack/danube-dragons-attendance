@@ -3,10 +3,14 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "test:documents": "node tests/documents.browser.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.8",
     "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
   }
 }

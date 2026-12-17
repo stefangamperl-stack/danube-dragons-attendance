@@ -88,6 +88,7 @@
     deletePlayer: "Spieler wird gelöscht",
     deleteCoach: "Coach wird gelöscht",
     importRosterCsv: "Spieler werden importiert",
+    reloadDocumentsView: "Dokumente werden aktualisiert",
     createDocumentFolder: "Ordner wird angelegt",
     updateDocumentFolder: "Ordner wird gespeichert",
     moveDocumentFolder: "Ordner wird sortiert",

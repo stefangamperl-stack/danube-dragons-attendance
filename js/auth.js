@@ -151,18 +151,21 @@ async function logout() {
     await window.unregisterPushForLogout();
   }
   await supabaseClient.auth.signOut();
+  resetDocumentLibrary();
+  documentLibrary.playerUnitsLoaded = false;
   state.currentUser = null;
   localStorage.removeItem("dd_user");
   showLanding();
 }
 
 async function setView(view) {
+  const owner = state.currentUser;
   state.currentView = view;
 
   if (view === "documents") {
     state.editingDocumentFolderId = null;
     state.editingDocumentFileId = null;
-    await loadDocuments();
+    await loadDocuments({ silent: true });
   }
 
   if (view === "players" && (state.currentUser?.role === "adminCoach" || state.currentUser?.role === "headAdmin")) {
@@ -176,7 +179,7 @@ async function setView(view) {
     await loadCoachResponsesFromApi({ silent: true });
   }
 
-  renderApp();
+  if (owner === state.currentUser && state.currentView === view && owner) renderApp();
 }
 
 async function changeOwnPassword() {
